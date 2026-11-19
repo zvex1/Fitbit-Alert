@@ -42,6 +42,17 @@
   button[hidden] { display: none; }
 
   /* Status */
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .led { min-height: 44px; padding: 0 4px 0 10px; background: none; border: none; display: flex; flex-direction: column;
+         align-items: center; justify-content: center; gap: 4px; flex: none; }
+  .lamp { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #3a0b10;
+          background: radial-gradient(circle at 35% 30%, #ffb3ba 0 12%, #ff2d43 35%, #8a0a17 100%);
+          box-shadow: 0 0 6px 2px rgba(255,45,67,.75), 0 0 18px 4px rgba(255,45,67,.35); }
+  .led.on .lamp { border-color: #08331b;
+          background: radial-gradient(circle at 35% 30%, #c8ffd9 0 12%, #2fd27a 35%, #0b6b36 100%);
+          box-shadow: 0 0 6px 2px rgba(47,210,122,.7), 0 0 18px 4px rgba(47,210,122,.3); }
+  .ledlabel { font-size: 10px; font-weight: 700; letter-spacing: .12em; color: #ff6b7a; font-family: ui-monospace, Menlo, monospace; }
+  .led.on .ledlabel { color: var(--ok); }
   .status { display: flex; align-items: center; gap: 10px; font-size: 16px; color: var(--muted); }
   .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); flex: none; }
   .status.connected .dot { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
@@ -126,7 +137,12 @@
 </head>
 <body>
 <main>
-  <div id="status" class="status"><span class="dot"></span><span id="statusText">Not connected</span></div>
+  <div class="topbar">
+    <div id="status" class="status"><span class="dot"></span><span id="statusText">Not connected</span></div>
+    <button id="soundLed" class="led" aria-label="Sound status" title="Sound status">
+      <span class="lamp"></span><span class="ledlabel">SOUND</span>
+    </button>
+  </div>
 
   <div id="noBt" class="banner" hidden>
     Web Bluetooth isn't available in this browser. Open this page in <b>Bluefy</b> on iPhone (or Chrome on Android/desktop).
@@ -179,7 +195,7 @@
     <div class="row" style="margin-top:12px">
       <button id="testBtn">Test alert</button>
     </div>
-    <div class="hint">Alerts play over your music. Keep the ringer on (the silent switch mutes them) and keep Bluefy on screen: iOS pauses sound in the background.</div>
+    <div class="hint">Alerts play over your music. The SOUND light (top right) turns red if iOS has stopped the page's sound; tap it to fix. It can't see the silent switch, so keep the ringer on, and keep Bluefy on screen.</div>
   </section>
 </main>
 
@@ -282,16 +298,26 @@
   for (const b of el.volButtons.children) b.addEventListener('click', () => setVolume(+b.dataset.v));
 
   // ---------- Audio (Web Audio API) ----------
-  let ctx = null, bus = null, master = null;
+  let ctx = null, bus = null, master = null, ctxBuiltAt = 0;
 
   function unlockAudio() {
     // "ambient" mixes with your music instead of pausing it (the silent switch will mute it).
     try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch {}
     try {
+      // If iOS paused or interrupted the sound engine (music started, app switch, a call),
+      // a paused engine often can't be resumed. Throw it away and build a fresh one now,
+      // while we're inside a tap, which iOS allows.
+      // (Skip this for an engine built in the last second: it may still be starting up.)
+      if (ctx && ctx.state !== 'running' && performance.now() - ctxBuiltAt > 1000) {
+        try { ctx.close(); } catch {}
+        ctx = null;
+      }
       if (!ctx) {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
         ctx = new AC();
+        ctxBuiltAt = performance.now();
+        ctx.onstatechange = renderLed;
         // notes -> compressor -> make-up gain -> limiter -> master (volume) -> speaker
         // The compressor evens out the chime, the make-up gain brings it back up to
         // near full scale, and the limiter stops it clipping. Master sets Low/Med/High.
@@ -315,6 +341,7 @@
       const src = ctx.createBufferSource();
       src.buffer = buf; src.connect(ctx.destination); src.start(0);
     } catch {}
+    setTimeout(renderLed, 300);
     // Unlock speech synthesis with a silent utterance.
     try {
       if ('speechSynthesis' in window && !unlockAudio.spoke) {
@@ -345,13 +372,20 @@
     return true;
   }
 
-  function playChime() {
-    if (!ready()) return;
-    // If iOS suspended/interrupted the context, schedule only once it's running again,
-    // otherwise the notes get scheduled against a frozen clock and may be lost.
-    if (ctx.state !== 'running') { ctx.resume().then(chimeNotes, () => {}); return; }
-    chimeNotes();
+  // Play notes now if the sound engine is running. If iOS has stopped it, try to resume;
+  // if it still isn't running shortly after, speak the alert instead (speech uses a
+  // separate audio path), so the alert doesn't fail silently.
+  function withAudio(play) {
+    if (ctx && ctx.state === 'running') { ready(); play(); return; }
+    let done = false;
+    if (ctx) {
+      ready();
+      ctx.resume().then(() => { if (!done && ctx.state === 'running') { done = true; play(); } }, () => {});
+    }
+    setTimeout(() => { if (!done) { done = true; speak(); } renderLed(); }, 800);
   }
+
+  function playChime() { withAudio(chimeNotes); }
 
   // A bell-like note: the fundamental plus upper partials (which decay faster).
   // The partials land in the 1-4 kHz range where phone speakers are loudest.
@@ -369,13 +403,39 @@
     bell(880.0,  t + 0.25, 2.0, 0.5);
   }
 
-  function playBeep() {
-    if (!ready()) return;
+  function playBeep() { withAudio(beepNotes); }
+
+  function beepNotes() {
     const t = ctx.currentTime + 0.05;
     // Short and a bit softer than the chime, but it still follows Low / Medium / High.
     tone(1046.5, t, 0.22, 0.45);
     tone(2093, t, 0.14, 0.15);
   }
+
+  // ---------- Sound LED ----------
+  // Green: the sound engine is running and can play alerts.
+  // Red: no sound yet (tap something first) or iOS has stopped it; tap the LED to fix.
+  // It can't see the silent switch or phone volume; iOS doesn't expose those to web pages.
+  const ledEl = document.getElementById('soundLed');
+  function audioRunning() {
+    try { if (navigator.audioSession && navigator.audioSession.state === 'interrupted') return false; } catch {}
+    return !!ctx && ctx.state === 'running';
+  }
+  function renderLed() {
+    const on = audioRunning();
+    ledEl.classList.toggle('on', on);
+    ledEl.title = on ? 'Sound ready' : 'Sound not ready: tap here';
+  }
+  ledEl.addEventListener('click', () => {
+    unlockAudio();
+    setTimeout(() => { if (audioRunning()) beepNotes(); renderLed(); }, 150);
+  });
+  // Any tap anywhere rebuilds the sound engine if iOS has stopped it.
+  document.addEventListener('click', e => {
+    if (e.target.closest && e.target.closest('#soundLed')) return;
+    if (ctx && !audioRunning()) unlockAudio();
+  }, true);
+  setInterval(renderLed, 1000);
 
   function speak() {
     try {
@@ -661,7 +721,8 @@
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
       if (device) requestWakeLock();
-      if (ctx && ctx.state !== 'running') { try { ctx.resume(); } catch {} }
+      if (ctx && ctx.state !== 'running') { try { ctx.resume().then(renderLed, renderLed); } catch {} }
+      renderLed();
     }
   });
 
@@ -671,6 +732,7 @@
   setVolume(volume);
   renderMode();
   renderArm();
+  renderLed();
   if (!navigator.bluetooth) el.noBt.hidden = false;
   updateHold();
 })();

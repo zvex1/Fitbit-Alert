@@ -25,3 +25,7 @@ Open it in **Bluefy** on iPhone (or Chrome on Android/desktop). It needs HTTPS, 
 - Alerts mix with music from other apps instead of pausing it. The iPhone silent switch mutes them,
   so keep the ringer on.
 - iOS pauses audio when Bluefy is in the background, so keep the page on screen.
+- The **SOUND** light in the top-right corner is green when the page can play alerts and red when it can't
+  (no tap yet, or iOS stopped the page's sound, e.g. after starting music or switching apps). Tap it to fix;
+  it beeps once to confirm. If a chime can't play when an alert fires, the page speaks the alert instead.
+  It can't detect the silent switch or the phone's volume.
